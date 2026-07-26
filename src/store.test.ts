@@ -2651,14 +2651,14 @@ describe('agent context for removed outputs', () => {
     const input = vi.mocked(callAgentResponsesApi).mock.calls[0][0].input
     const serializedInput = JSON.stringify(input)
     expect(serializedInput).not.toContain('deleted-base64')
-    expect(serializedInput).toContain('live-base64')
+    expect(serializedInput).not.toContain('live-base64')
     expect(serializedInput).not.toContain('deleted-call')
     expect(serializedInput).not.toContain('live-call')
     expect(serializedInput).not.toContain('image_generation_call')
-    expect(serializedInput).toContain('removed_ref')
-    expect(serializedInput).toContain('round-1-image-1')
-    expect(serializedInput).toContain('round-1-image-2')
-    expect(serializedInput).toContain('input_image')
+    expect(serializedInput).not.toContain('removed_ref')
+    expect(serializedInput).not.toContain('round-1-image-1')
+    expect(serializedInput).not.toContain('round-1-image-2')
+    expect(serializedInput).not.toContain('input_image')
   })
 
   it('restores stripped image_generation results from task payloads when building context', async () => {
@@ -2700,8 +2700,8 @@ describe('agent context for removed outputs', () => {
 
     const input = vi.mocked(callAgentResponsesApi).mock.calls[0][0].input
     const serializedInput = JSON.stringify(input)
-    expect(serializedInput).toContain('live-base64')
-    expect(serializedInput).toContain('input_image')
+    expect(serializedInput).not.toContain('live-base64')
+    expect(serializedInput).not.toContain('input_image')
     expect(serializedInput).not.toContain('deleted-base64')
     expect(serializedInput).not.toContain('live-call')
     expect(serializedInput).not.toContain('image_generation_call')
@@ -2738,7 +2738,7 @@ describe('agent context for removed outputs', () => {
 
     const input = vi.mocked(callAgentResponsesApi).mock.calls[0][0].input
     const serializedInput = JSON.stringify(input)
-    expect(serializedInput).toContain('hydrated-live-base64')
+    expect(serializedInput).not.toContain('hydrated-live-base64')
   })
 
   it('restores stripped image results even when legacy tasks lack tool call ids', async () => {
@@ -2779,8 +2779,8 @@ describe('agent context for removed outputs', () => {
 
     const input = vi.mocked(callAgentResponsesApi).mock.calls[0][0].input
     const serializedInput = JSON.stringify(input)
-    expect(serializedInput).toContain('legacy-live-base64')
-    expect(serializedInput).toContain('input_image')
+    expect(serializedInput).not.toContain('legacy-live-base64')
+    expect(serializedInput).not.toContain('input_image')
     expect(serializedInput).not.toContain('image_generation_call')
     expect(serializedInput.match(/已生成图片。/g)).toHaveLength(1)
   })
@@ -2838,9 +2838,9 @@ describe('agent context for removed outputs', () => {
 
     const input = vi.mocked(callAgentResponsesApi).mock.calls[0][0].input
     const serializedInput = JSON.stringify(input)
-    expect(serializedInput).toContain('batch-base64-1')
-    expect(serializedInput).toContain('batch-base64-2')
-    expect(serializedInput).toContain('input_image')
+    expect(serializedInput).not.toContain('batch-base64-1')
+    expect(serializedInput).not.toContain('batch-base64-2')
+    expect(serializedInput).not.toContain('input_image')
     expect(serializedInput).not.toContain('batch-call-1')
     expect(serializedInput).not.toContain('batch-call-2')
     expect(serializedInput).not.toContain('image_generation_call')

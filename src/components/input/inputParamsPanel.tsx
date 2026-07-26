@@ -269,28 +269,17 @@ export default function InputParamsPanel({
         onClick={() => { showAgentNHint(); streamConcurrentHint.show() }}
       >
         <span className="text-gray-400 dark:text-gray-500 ml-1">数量</span>
-        <input
+        <Select
           value={nInput}
-          onChange={(e) => handleNInputChange(e.target.value)}
-          onFocus={() => setNInputFocused(true)}
-          onBlur={() => {
-            setNInputFocused(false)
-            commitN()
+          onChange={(value) => {
+            handleNInputChange(value)
+            if (!agentAutoImageCount) setParams({ n: Number(value) })
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowUp') {
-              handleNLimitIncreaseAttempt(() => e.preventDefault())
-            }
-          }}
-          onWheel={(e) => {
-            if (e.deltaY < 0) {
-              handleNLimitIncreaseAttempt(() => e.preventDefault())
-            }
-          }}
+          options={agentAutoImageCount
+            ? [{ label: 'auto', value: 'auto' }]
+            : Array.from({ length: outputImageLimit }, (_, index) => ({ label: String(index + 1), value: String(index + 1) }))}
           disabled={agentAutoImageCount}
-          type={agentAutoImageCount ? 'text' : 'number'}
-          min={agentAutoImageCount ? undefined : 1}
-          max={agentAutoImageCount ? undefined : outputImageLimit}
+          showValueTooltips={false}
           className={`px-3 py-1.5 rounded-xl border border-gray-200/60 dark:border-white/[0.08] focus:outline-none text-xs transition-all duration-200 shadow-sm ${
             agentAutoImageCount
               ? 'bg-gray-100/50 dark:bg-white/[0.05] opacity-50 cursor-not-allowed'

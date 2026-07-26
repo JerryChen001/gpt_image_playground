@@ -1,6 +1,14 @@
 <div align="center">
 
-# 🎨 GPT Image Playground
+# YoYoHub Image
+
+YoYoHub Image 基于 GPT Image Playground 二次开发，增加 YoYoHub 强制登录、用户自主选择 API Key，以及不向浏览器暴露完整 Key 的轻量 BFF。生产部署请参阅 [YoYoHub Image 服务器部署文档](docs/yoyohub-image-deployment.zh-CN.md)。
+
+> YoYoHub Image 的生产构建仅允许通过同源 BFF 访问 YoYoHub。下方保留的上游多供应商、静态托管和通用代理说明不适用于本分支的生产部署。
+
+上游项目与 MIT 许可声明保留如下。
+
+## GPT Image Playground
 
 [![GitHub Repo stars](https://img.shields.io/github/stars/CookSleep/gpt_image_playground?style=flat-square&color=eab308)](https://github.com/CookSleep/gpt_image_playground/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/CookSleep/gpt_image_playground?style=flat-square&color=3b82f6)](https://github.com/CookSleep/gpt_image_playground/network/members)

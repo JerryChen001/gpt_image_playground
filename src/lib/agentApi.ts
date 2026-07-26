@@ -1,8 +1,9 @@
-import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_STREAM_PARTIAL_IMAGES, type ApiProfile, type AppSettings, type ResponsesApiResponse, type ResponsesOutputItem, type TaskParams } from '../types'
+import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_STREAM_PARTIAL_IMAGES, MAX_AGENT_BATCH_ITEMS, MAX_AGENT_IMAGE_PROMPT_LENGTH, type ApiProfile, type AppSettings, type ResponsesApiResponse, type ResponsesOutputItem, type TaskParams } from '../types'
 import { buildApiUrl, readClientDevProxyConfig, shouldUseApiProxy } from './devProxy'
 import { appendStreamingFormatHint, getApiErrorMessage, getResponsesImageResultBase64, maybeAppendStreamingHint, MIME_MAP, normalizeBase64Image, pickActualParams } from './imageApiShared'
 import { normalizeResponsesOutputItems } from './responsesOutputState'
 import { isEventStreamResponse, readJsonServerSentEvents, throwIfAborted } from './serverSentEvents'
+import { buildManagedBffUrl, handleManagedBffResponse, isManagedBffMode, registerManagedBffRequest } from './managedBff'
 
 export interface AgentApiResultImage {
   toolCallId?: string
@@ -97,7 +98,7 @@ const AGENT_TITLE_MAX_LENGTH = 28
 
 function createHeaders(profile: ApiProfile): Record<string, string> {
   return {
-    Authorization: `Bearer ${profile.apiKey}`,
+    ...(isManagedBffMode() ? {} : { Authorization: `Bearer ${profile.apiKey}` }),
     'Content-Type': 'application/json',
   }
 }
@@ -183,6 +184,7 @@ function createAgentTools(params: TaskParams, profile: ApiProfile, settings: App
       properties: {
         images: {
           type: 'array',
+          maxItems: MAX_AGENT_BATCH_ITEMS,
           description: 'Array of images to generate concurrently.',
           items: {
             type: 'object',
@@ -193,6 +195,7 @@ function createAgentTools(params: TaskParams, profile: ApiProfile, settings: App
               },
               prompt: {
                 type: 'string',
+                maxLength: MAX_AGENT_IMAGE_PROMPT_LENGTH,
                 description: 'Complete image generation prompt with all visual details. If it refers to a previous image, include the matching XML tag, e.g. <ref id="round-1-image-1" />.',
               },
             },
@@ -599,6 +602,7 @@ export async function callAgentResponsesApi(opts: {
   const proxyConfig = readClientDevProxyConfig()
   const useApiProxy = shouldUseApiProxy(profile.apiProxy, proxyConfig)
   const controller = new AbortController()
+  const unregisterManagedRequest = registerManagedBffRequest(controller)
   const timeoutId = setTimeout(() => controller.abort(), profile.timeout * 1000)
   const abortFromCaller = () => controller.abort()
   if (signal?.aborted) controller.abort()
@@ -615,7 +619,7 @@ export async function callAgentResponsesApi(opts: {
       body.stream = true
     }
 
-    const response = await fetch(buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
+    const response = await fetch(isManagedBffMode() ? buildManagedBffUrl('responses') : buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
       method: 'POST',
       headers: createHeaders(profile),
       cache: 'no-store',
@@ -623,6 +627,7 @@ export async function callAgentResponsesApi(opts: {
       signal: controller.signal,
     })
 
+    await handleManagedBffResponse(response)
     if (!response.ok) {
       const errorMessage = await getApiErrorMessage(response)
       throw new Error(maybeAppendStreamingHint(errorMessage, response.status, profile.streamImages))
@@ -644,6 +649,7 @@ export async function callAgentResponsesApi(opts: {
       rawResponsePayload: JSON.stringify(payload, null, 2),
     }
   } finally {
+    unregisterManagedRequest()
     clearTimeout(timeoutId)
     signal?.removeEventListener('abort', abortFromCaller)
   }
@@ -660,6 +666,7 @@ export async function callAgentConversationTitleApi(opts: {
   const proxyConfig = readClientDevProxyConfig()
   const useApiProxy = shouldUseApiProxy(profile.apiProxy, proxyConfig)
   const controller = new AbortController()
+  const unregisterManagedRequest = registerManagedBffRequest(controller)
   const timeoutId = setTimeout(() => controller.abort(), profile.timeout * 1000)
   const abortFromCaller = () => controller.abort()
   if (signal?.aborted) controller.abort()
@@ -673,7 +680,7 @@ export async function callAgentConversationTitleApi(opts: {
       content.push({ type: 'input_image', image_url: dataUrl })
     }
 
-    const response = await fetch(buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
+    const response = await fetch(isManagedBffMode() ? buildManagedBffUrl('responses') : buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
       method: 'POST',
       headers: createHeaders(profile),
       cache: 'no-store',
@@ -686,6 +693,7 @@ export async function callAgentConversationTitleApi(opts: {
       signal: controller.signal,
     })
 
+    await handleManagedBffResponse(response)
     if (!response.ok) {
       throw new Error(await getApiErrorMessage(response))
     }
@@ -694,6 +702,7 @@ export async function callAgentConversationTitleApi(opts: {
     if (!payload) throw new Error('Agent 标题接口返回格式无效')
     return parseAgentConversationTitleXml(extractText(payload))
   } finally {
+    unregisterManagedRequest()
     clearTimeout(timeoutId)
     signal?.removeEventListener('abort', abortFromCaller)
   }
@@ -736,6 +745,7 @@ export async function callBatchImageSingle(opts: {
   const proxyConfig = readClientDevProxyConfig()
   const useApiProxy = shouldUseApiProxy(profile.apiProxy, proxyConfig)
   const controller = new AbortController()
+  const unregisterManagedRequest = registerManagedBffRequest(controller)
   const timeoutId = setTimeout(() => controller.abort(), profile.timeout * 1000)
   const abortFromCaller = () => controller.abort()
   if (signal?.aborted) controller.abort()
@@ -789,7 +799,7 @@ export async function callBatchImageSingle(opts: {
       body.stream = true
     }
 
-    const response = await fetch(buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
+    const response = await fetch(isManagedBffMode() ? buildManagedBffUrl('responses') : buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
       method: 'POST',
       headers: createHeaders(profile),
       cache: 'no-store',
@@ -797,6 +807,7 @@ export async function callBatchImageSingle(opts: {
       signal: controller.signal,
     })
 
+    await handleManagedBffResponse(response)
     if (!response.ok) {
       const errorMsg = await getApiErrorMessage(response)
       return { batchItemId, image: null, error: maybeAppendStreamingHint(errorMsg, response.status, profile.streamImages) }
@@ -878,6 +889,7 @@ export async function callBatchImageSingle(opts: {
     }
     return { batchItemId, image: null, error: err instanceof Error ? err.message : String(err) }
   } finally {
+    unregisterManagedRequest()
     clearTimeout(timeoutId)
     signal?.removeEventListener('abort', abortFromCaller)
   }
@@ -894,12 +906,13 @@ export function parseBatchImageCallArguments(args: string): Array<{ id: string; 
       if (!raw || typeof raw !== 'object') continue
       const item = raw as Record<string, unknown>
       const prompt = typeof item.prompt === 'string' ? item.prompt.trim() : ''
-      if (!prompt) continue
+      if (!prompt || prompt.length > MAX_AGENT_IMAGE_PROMPT_LENGTH) continue
       const baseId = (typeof item.id === 'string' ? item.id.trim() : '') || `image_${items.length + 1}`
       let id = baseId
       for (let suffix = 2; ids.has(id); suffix++) id = `${baseId}_${suffix}`
       ids.add(id)
       items.push({ id, prompt })
+      if (items.length > MAX_AGENT_BATCH_ITEMS) return null
     }
     return items.length > 0 ? items : null
   } catch {

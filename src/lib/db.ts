@@ -1,6 +1,7 @@
 import type { AgentConversation, TaskRecord, StoredImage, StoredImageThumbnail } from '../types'
 
-const DB_NAME = 'gpt-image-playground'
+const LEGACY_DB_NAME = 'gpt-image-playground'
+let databaseName = LEGACY_DB_NAME
 const DB_VERSION = 3
 const STORE_TASKS = 'tasks'
 const STORE_IMAGES = 'images'
@@ -14,7 +15,7 @@ export const CURRENT_THUMBNAIL_VERSION = THUMBNAIL_VERSION
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    const req = indexedDB.open(databaseName, DB_VERSION)
     req.onupgradeneeded = (e) => {
       const db = (e.target as IDBOpenDBRequest).result
       if (!db.objectStoreNames.contains(STORE_TASKS)) {
@@ -33,6 +34,67 @@ function openDB(): Promise<IDBDatabase> {
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
+}
+
+export function configureDatabaseForUser(userId: number) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('无效的用户 ID')
+  databaseName = `${LEGACY_DB_NAME}-user-${userId}`
+}
+
+export function deleteCurrentUserDatabase(): Promise<void> {
+  const target = databaseName
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(target)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+    request.onblocked = () => reject(new Error('本地数据库仍被占用，请刷新页面后重试'))
+  })
+}
+
+export async function hasLegacyDatabase() {
+  if (!indexedDB.databases) return false
+  const databases = await indexedDB.databases()
+  return databases.some((database) => database.name === LEGACY_DB_NAME)
+}
+
+export async function migrateLegacyDatabaseToCurrent(legacyConversations: AgentConversation[] = []) {
+  if (databaseName === LEGACY_DB_NAME) throw new Error('尚未配置用户数据库')
+  const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(LEGACY_DB_NAME, DB_VERSION)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  const target = await openDB()
+  const storeNames = [STORE_TASKS, STORE_IMAGES, STORE_THUMBNAILS, STORE_AGENT_CONVERSATIONS]
+    .filter((name) => legacy.objectStoreNames.contains(name))
+  try {
+    for (const storeName of storeNames) {
+      const records = await new Promise<unknown[]>((resolve, reject) => {
+        const request = legacy.transaction(storeName, 'readonly').objectStore(storeName).getAll()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      await new Promise<void>((resolve, reject) => {
+        const transaction = target.transaction(storeName, 'readwrite')
+        const store = transaction.objectStore(storeName)
+        for (const record of records) store.put(record)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+      })
+    }
+    if (legacyConversations.length > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = target.transaction(STORE_AGENT_CONVERSATIONS, 'readwrite')
+        const store = transaction.objectStore(STORE_AGENT_CONVERSATIONS)
+        for (const conversation of legacyConversations) store.put(conversation)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+      })
+    }
+  } finally {
+    legacy.close()
+    target.close()
+  }
 }
 
 function dbTransaction<T>(

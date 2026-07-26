@@ -133,7 +133,7 @@ describe('agent input builder', () => {
     expect(loadImage).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps declared references when an input image is missing', async () => {
+  it('does not declare a missing input image as available', async () => {
     const currentRound = round('round-1', 1, { inputImageIds: ['missing-image'], status: 'running', finishedAt: null })
 
     const input = await buildAgentApiInput({
@@ -144,7 +144,7 @@ describe('agent input builder', () => {
     })
     const serialized = JSON.stringify(input)
 
-    expect(serialized).toContain('<ref id=\\"round-1-reference-1\\" />')
+    expect(serialized).not.toContain('<ref id=\\"round-1-reference-1\\" />')
     expect(serialized).not.toContain('input_image')
   })
 
@@ -161,7 +161,7 @@ describe('agent input builder', () => {
     })).rejects.toThrow('image read failed')
   })
 
-  it('restores historical output from a legacy task payload and stored generated image', async () => {
+  it('keeps historical text without resending historical generated pixels', async () => {
     const previous = round('round-1', 1, { outputTaskIds: ['legacy-task'], assistantMessageId: 'assistant-1' })
     const currentRound = round('round-2', 2, { parentRoundId: previous.id, status: 'running', finishedAt: null })
     const legacyTask = task('legacy-task', {
@@ -188,9 +188,8 @@ describe('agent input builder', () => {
     const serialized = JSON.stringify(input)
 
     expect(serialized.match(/历史回复/g)).toHaveLength(1)
-    expect(serialized).toContain('data:restored-image')
-    expect(serialized).toContain('round-1-image-1')
-    expect(serialized).toContain('猫 &amp; &quot;光&quot;')
+    expect(serialized).not.toContain('data:restored-image')
+    expect(serialized).not.toContain('round-1-image-1')
     expect(serialized).not.toContain('image_generation_call')
     expect(serialized).not.toContain('legacy-base64')
   })
@@ -247,7 +246,7 @@ describe('agent input builder', () => {
     expect(serialized).not.toContain('"type":"refusal"')
   })
 
-  it('marks deleted historical output slots without restoring deleted payloads', async () => {
+  it('does not resend deleted or live historical output pixels', async () => {
     const previous = round('round-1', 1, {
       outputTaskIds: ['deleted-task', 'live-task'],
       responseOutput: [
@@ -266,9 +265,9 @@ describe('agent input builder', () => {
     })
     const serialized = JSON.stringify(input)
 
-    expect(serialized).toContain('<removed_ref id=\\"round-1-image-1\\" />')
-    expect(serialized).toContain('<ref id=\\"round-1-image-2\\"')
-    expect(serialized).toContain('data:live-image')
+    expect(serialized).not.toContain('round-1-image-1')
+    expect(serialized).not.toContain('round-1-image-2')
+    expect(serialized).not.toContain('data:live-image')
     expect(serialized).not.toContain('deleted-payload')
     expect(serialized).not.toContain('image_generation_call')
   })
@@ -291,13 +290,6 @@ describe('agent input builder', () => {
     expect(input).toEqual([
       { role: 'user', content: [{ type: 'input_text', text: '历史请求' }] },
       { role: 'assistant', content: [{ type: 'output_text', text: '[No text response]' }] },
-      {
-        role: 'user',
-        content: [
-          { type: 'input_image', image_url: 'data:legacy-image' },
-          { type: 'input_text', text: '<ref id="round-1-image-1" />' },
-        ],
-      },
       { role: 'user', content: [{ type: 'input_text', text: '继续' }] },
     ])
   })
@@ -359,13 +351,6 @@ describe('agent input builder', () => {
     expect(input).toEqual([
       { role: 'user', content: [{ type: 'input_text', text: '生成基础' }] },
       { role: 'assistant', content: [{ type: 'output_text', text: '基础完成' }] },
-      {
-        role: 'user',
-        content: [
-          { type: 'input_image', image_url: 'data:base-image' },
-          { type: 'input_text', text: '<ref id="round-1-image-1" prompt="基础图" />' },
-        ],
-      },
       { role: 'user', content: [{ type: 'input_text', text: '分支 B 批量继续' }] },
       functionCall,
       functionOutput,

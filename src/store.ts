@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { abortManagedBffRequests, isManagedBffMode } from './lib/managedBff'
 import type {
   AgentConversation,
   AgentInputDraft,
@@ -18,7 +19,7 @@ import type {
   StoredImage,
   StoredImageThumbnail,
 } from './types'
-import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_PARAMS } from './types'
+import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_PARAMS, MAX_AGENT_BATCH_CONCURRENCY } from './types'
 import { DEFAULT_SETTINGS, getActiveApiProfile, getAgentImageApiProfile, getAgentTextApiProfile, getCustomProviderDefinition, mergeImportedSettings, normalizeSettings, validateApiProfile } from './lib/apiProfiles'
 import { dismissAllTooltips } from './lib/tooltipDismiss'
 import { remapImageMentionsForOrder, replaceImageMentionsForApi } from './lib/promptImageMentions'
@@ -74,6 +75,34 @@ const falRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const customRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const openAIWatchdogTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const agentRoundControllers = new Map<string, AbortController>()
+const activeUserOperations = new Set<Promise<unknown>>()
+let userOperationsBlocked = false
+
+function trackUserOperation<T>(operation: Promise<T>) {
+  activeUserOperations.add(operation)
+  void operation.then(
+    () => activeUserOperations.delete(operation),
+    () => activeUserOperations.delete(operation),
+  )
+  return operation
+}
+
+async function allSettledWithConcurrency<T>(jobs: Array<() => Promise<T>>, concurrency: number) {
+  const results = new Array<PromiseSettledResult<T>>(jobs.length)
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+    while (nextIndex < jobs.length) {
+      const index = nextIndex++
+      try {
+        results[index] = { status: 'fulfilled', value: await jobs[index]() }
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason }
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 const agentRecoveryContinuations = new Set<string>()
 const deletedActiveAgentTasks = new Map<string, { task: TaskRecord; controller: AbortController }>()
 let agentConversationPersistenceReady = false
@@ -241,7 +270,17 @@ function getLatestAgentConversation(conversations: AgentConversation[]) {
 }
 
 export function getPersistedState(state: AppState) {
-  return createPersistedState(state, agentConversationMigrationPending && !agentConversationPersistenceReady)
+  const persisted = createPersistedState(state, agentConversationMigrationPending && !agentConversationPersistenceReady)
+  if (!isManagedBffMode()) return persisted
+  return {
+    ...persisted,
+    settings: {
+      ...persisted.settings,
+      apiKey: '',
+      baseUrl: '',
+      profiles: persisted.settings.profiles.map((profile) => ({ ...profile, apiKey: '', baseUrl: '' })),
+    },
+  }
 }
 
 async function replaceStoredAgentConversations(conversations: AgentConversation[]) {
@@ -944,31 +983,62 @@ export const useStore = create<AppState>()(
       migrate: migratePersistedState,
       partialize: getPersistedState,
       merge: mergePersistedState,
+      skipHydration: true,
     },
   ),
 )
 
+export async function configureStoreForUser(userId: number) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('无效的用户 ID')
+  const current = useStore.getState()
+  const initial = getPersistedState(useStore.getInitialState())
+  useStore.setState(mergePersistedState(initial, current), true)
+  useStore.persist.setOptions({ name: `yoyohub-image:user:${userId}` })
+  await useStore.persist.rehydrate()
+  userOperationsBlocked = false
+}
+
 let lastStoredAgentConversations = useStore.getState().agentConversations
 let agentConversationPersistRunning = false
 let agentConversationPersistQueued = false
+let agentConversationPersistPromise: Promise<void> | null = null
 
-async function flushAgentConversationsToIndexedDB() {
+function flushAgentConversationsToIndexedDB() {
   if (agentConversationPersistRunning) {
     agentConversationPersistQueued = true
-    return
+    return agentConversationPersistPromise!
   }
 
   agentConversationPersistRunning = true
-  try {
-    do {
-      agentConversationPersistQueued = false
-      const conversations = useStore.getState().agentConversations
-      await replaceStoredAgentConversations(conversations)
-      lastStoredAgentConversations = conversations
-    } while (agentConversationPersistQueued || useStore.getState().agentConversations !== lastStoredAgentConversations)
-  } finally {
-    agentConversationPersistRunning = false
-  }
+  agentConversationPersistPromise = (async () => {
+    try {
+      do {
+        agentConversationPersistQueued = false
+        const conversations = useStore.getState().agentConversations
+        await replaceStoredAgentConversations(conversations)
+        lastStoredAgentConversations = conversations
+      } while (agentConversationPersistQueued || useStore.getState().agentConversations !== lastStoredAgentConversations)
+    } finally {
+      agentConversationPersistRunning = false
+      agentConversationPersistPromise = null
+    }
+  })()
+  return agentConversationPersistPromise
+}
+
+export async function stopActiveStoreOperations() {
+  userOperationsBlocked = true
+  agentConversationPersistenceReady = false
+  for (const controller of agentRoundControllers.values()) controller.abort()
+  for (const timer of falRecoveryTimers.values()) clearTimeout(timer)
+  for (const timer of customRecoveryTimers.values()) clearTimeout(timer)
+  for (const timer of openAIWatchdogTimers.values()) clearTimeout(timer)
+  falRecoveryTimers.clear()
+  customRecoveryTimers.clear()
+  openAIWatchdogTimers.clear()
+  await abortManagedBffRequests()
+  await Promise.allSettled([...activeUserOperations])
+  if (agentConversationPersistPromise) await agentConversationPersistPromise
 }
 
 useStore.subscribe((state) => {
@@ -2473,7 +2543,20 @@ export async function regenerateAgentAssistantMessage(conversationId: string, ro
   void executeAgentRound(conversationId, newRoundId, normalizedParams, requestSettings, activeProfile, imageProfile)
 }
 
-async function executeAgentRound(
+function executeAgentRound(
+  conversationId: string,
+  roundId: string,
+  params: TaskParams,
+  requestSettings: AppSettings,
+  activeProfile: ApiProfile,
+  imageProfile: ApiProfile,
+  resume?: { responseOutput: ResponsesOutputItem[]; recoveredTaskIds: string[]; toolCallsUsed: number },
+) {
+  if (userOperationsBlocked) return Promise.resolve()
+  return trackUserOperation(executeAgentRoundInternal(conversationId, roundId, params, requestSettings, activeProfile, imageProfile, resume))
+}
+
+async function executeAgentRoundInternal(
   conversationId: string,
   roundId: string,
   params: TaskParams,
@@ -2886,6 +2969,10 @@ async function executeAgentRound(
       if (!batchItems || batchItems.length === 0) {
         return JSON.stringify({ error: 'Invalid or empty batch arguments' })
       }
+      if (toolCallsUsed + batchItems.length > maxToolCalls) {
+        reachedToolLimit = true
+        return JSON.stringify({ error: `Image call budget exceeded: ${toolCallsUsed}/${maxToolCalls} already used, ${batchItems.length} requested.` })
+      }
 
       // Create task cards in model-provided order before starting network calls.
       const batchExecutionItems = []
@@ -2911,7 +2998,7 @@ async function executeAgentRound(
       }
 
       // Fire all batch items concurrently after all cards are visible.
-      const batchPromises = batchExecutionItems.map(async ({ item, batchToolCallId, references, referenceIds, taskParams }) => {
+      const batchJobs = batchExecutionItems.map(({ item, batchToolCallId, references, referenceIds, taskParams }) => async () => {
         let committed = false
         const batchResult = requestSettings.agentApiConfigMode === 'hybrid'
           ? {
@@ -2976,7 +3063,7 @@ async function executeAgentRound(
         return { ...batchResult, committed: committed || Boolean(latestTask?.status === 'done' && latestTask.outputImages.length > 0) }
       })
 
-      const batchResults = await Promise.allSettled(batchPromises)
+      const batchResults = await allSettledWithConcurrency(batchJobs, MAX_AGENT_BATCH_CONCURRENCY)
       if (controller.signal.aborted) throw createAgentAbortError()
 
       // Build function_call_output
@@ -3432,7 +3519,12 @@ async function executeAgentRound(
   }
 }
 
-async function executeTask(taskId: string) {
+function executeTask(taskId: string) {
+  if (userOperationsBlocked) return Promise.resolve()
+  return trackUserOperation(executeTaskInternal(taskId))
+}
+
+async function executeTaskInternal(taskId: string) {
   const { settings } = useStore.getState()
   const task = useStore.getState().tasks.find((t) => t.id === taskId)
   if (!task) return
@@ -4209,11 +4301,19 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
     const tasks = options.exportTasks ? await getAllTasks() : []
     const imageIds = options.exportTasks ? await getAllImageIds() : []
     const { settings, agentConversations, favoriteCollections, defaultFavoriteCollectionId } = state
+    const exportedSettings = isManagedBffMode()
+      ? {
+          ...settings,
+          apiKey: '',
+          baseUrl: '',
+          profiles: settings.profiles.map((profile) => ({ ...profile, apiKey: '', baseUrl: '' })),
+        }
+      : settings
     const exportedAt = Date.now()
     const params = {
       options,
       exportedAt,
-      settings,
+      settings: exportedSettings,
       tasks,
       imageTasks: tasks,
       favoriteCollections,
@@ -4263,7 +4363,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
       const a = document.createElement('a')
       const suffix = plan.length > 1 ? `_${String(plan.length).padStart(2, '0')}parts_part${String(partNumber).padStart(2, '0')}` : ''
       a.href = url
-      a.download = `gpt-image-playground-backup_${formatExportFileTime(new Date(exportedAt))}${suffix}.zip`
+      a.download = `yoyohub-image-backup_${formatExportFileTime(new Date(exportedAt))}${suffix}.zip`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -4285,7 +4385,12 @@ export interface ImportOptions {
 }
 
 /** 导入 ZIP 数据 */
-export async function importData(input: File | File[], options: ImportOptions = { importConfig: true, importTasks: true }): Promise<boolean> {
+export function importData(input: File | File[], options: ImportOptions = { importConfig: true, importTasks: true }): Promise<boolean> {
+  if (userOperationsBlocked) return Promise.resolve(false)
+  return trackUserOperation(importDataInternal(input, options))
+}
+
+async function importDataInternal(input: File | File[], options: ImportOptions): Promise<boolean> {
   try {
     const state = useStore.getState()
     if (options.importTasks && hasActiveDataOperations(state.tasks, state.agentConversations)) throw new Error('当前有任务正在进行，请完成或停止后再导入。')
@@ -4426,13 +4531,23 @@ export async function importData(input: File | File[], options: ImportOptions = 
 }
 
 /** 添加图片到输入（文件上传） */
-export async function addImageFromFile(file: File): Promise<void> {
-  const image = await createInputImageFromFile(file)
+export function addImageFromFile(file: File): Promise<void> {
+  if (userOperationsBlocked) return Promise.resolve()
+  return trackUserOperation(addImageFromFileInternal(file))
+}
+
+async function addImageFromFileInternal(file: File) {
+  const image = await createInputImageFromFileInternal(file)
   if (!image) return
   useStore.getState().addInputImage(image)
 }
 
-export async function createInputImageFromFile(file: File): Promise<InputImage | null> {
+export function createInputImageFromFile(file: File): Promise<InputImage | null> {
+  if (userOperationsBlocked) return Promise.resolve(null)
+  return trackUserOperation(createInputImageFromFileInternal(file))
+}
+
+async function createInputImageFromFileInternal(file: File): Promise<InputImage | null> {
   if (!file.type.startsWith('image/')) return null
   const dataUrl = await fileToDataUrl(file)
   const id = await storeImage(dataUrl, 'upload')
@@ -4441,7 +4556,12 @@ export async function createInputImageFromFile(file: File): Promise<InputImage |
 }
 
 /** 添加图片到输入（右键菜单）—— 支持 data/blob/http URL */
-export async function addImageFromUrl(src: string): Promise<void> {
+export function addImageFromUrl(src: string): Promise<void> {
+  if (userOperationsBlocked) return Promise.resolve()
+  return trackUserOperation(addImageFromUrlInternal(src))
+}
+
+async function addImageFromUrlInternal(src: string) {
   const res = await fetch(src)
   const blob = await res.blob()
   if (!blob.type.startsWith('image/')) throw new Error('不是有效的图片')

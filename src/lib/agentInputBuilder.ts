@@ -35,16 +35,17 @@ async function createUserInputItem(
   message: AgentMessage,
   tasks: TaskRecord[],
   loadImage: LoadImage,
+  includeImages: boolean,
 ) {
   const imageDataUrls: string[] = []
-  for (const id of round.inputImageIds) {
+  for (const id of includeImages ? round.inputImageIds.slice(0, 3) : []) {
     const dataUrl = await loadImage(id)
     if (dataUrl) imageDataUrls.push(dataUrl)
   }
   const rounds = getAgentRoundPath(conversation, round.id)
   const text = replaceAgentPromptImageReferencesForApi(message.content, round, rounds, tasks)
-  const referenceText = round.inputImageIds.length > 0
-    ? `\n\n<available_refs>${round.inputImageIds.map((_, index) => `\n  <ref id="${getAgentCurrentReferenceId(round, index)}" />`).join('')}\n</available_refs>`
+  const referenceText = includeImages && imageDataUrls.length > 0
+    ? `\n\n<available_refs>${imageDataUrls.map((_, index) => `\n  <ref id="${getAgentCurrentReferenceId(round, index)}" />`).join('')}\n</available_refs>`
     : ''
   return {
     role: 'user',
@@ -107,6 +108,7 @@ async function createBatchImagesInputItem(round: AgentRound, tasks: TaskRecord[]
     const task = tasks.find((item) => item.id === taskId)
     if (!task || task.status !== 'done') continue
     for (const imageId of task.outputImages) {
+      if (content.filter((item) => item.type === 'input_image').length >= 3) break
       const dataUrl = await loadImage(imageId)
       if (dataUrl) content.push({ type: 'input_image', image_url: dataUrl })
       content.push(createGeneratedImageReferencePart(round, task, imageIndex))
@@ -131,7 +133,14 @@ export async function buildAgentApiInput(options: BuildAgentApiInputOptions): Pr
     const userMessage = options.conversation.messages.find((message) => message.id === round.userMessageId)
     if (!userMessage) continue
 
-    input.push(await createUserInputItem(options.conversation, round, userMessage, options.tasks, options.loadImage))
+    input.push(await createUserInputItem(
+      options.conversation,
+      round,
+      userMessage,
+      options.tasks,
+      options.loadImage,
+      round.id === options.currentRound.id,
+    ))
     if (round.id === options.currentRound.id) continue
 
     const output = getAgentRoundResponseOutput(round, options.tasks)
@@ -152,10 +161,6 @@ export async function buildAgentApiInput(options: BuildAgentApiInputOptions): Pr
       input.push(createAssistantFallbackItem(assistantMessage?.content || '[No text response]'))
     }
 
-    if (round.outputTaskIds.length > 0) {
-      const imagesItem = await createGeneratedImagesInputItem(round, options.tasks, options.loadImage)
-      if (imagesItem) input.push(imagesItem)
-    }
   }
 
   return input

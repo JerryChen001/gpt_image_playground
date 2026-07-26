@@ -1,4 +1,7 @@
 node_modules/
+server/node_modules/
+server/dist/
 dist/
 dev-proxy.config.json
+.env
 .wrangler/

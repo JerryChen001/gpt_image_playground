@@ -1,0 +1,58 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:80"
+    depends_on:
+      bff:
+        condition: service_healthy
+    restart: unless-stopped
+
+  bff:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      NODE_ENV: production
+      BFF_HOST: 0.0.0.0
+      BFF_PORT: 3000
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:8080}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      YYHUB_BASE_URL: ${YYHUB_BASE_URL:-https://ai.yyhub.cc.cd}
+      YYHUB_PUBLIC_URL: ${YYHUB_PUBLIC_URL:-https://ai.yyhub.cc.cd}
+      YYHUB_REGISTER_PATH: ${YYHUB_REGISTER_PATH:-/register}
+      YYHUB_FORGOT_PASSWORD_PATH: ${YYHUB_FORGOT_PASSWORD_PATH:-/forgot-password}
+      YYHUB_RECHARGE_PATH: ${YYHUB_RECHARGE_PATH:-/user/billing}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      MAX_INPUT_IMAGES: ${MAX_INPUT_IMAGES:-3}
+      MAX_OUTPUT_IMAGES_PER_REQUEST: ${MAX_OUTPUT_IMAGES_PER_REQUEST:-3}
+      MAX_IMAGE_FILE_SIZE_MB: ${MAX_IMAGE_FILE_SIZE_MB:-50}
+      MAX_AGENT_BATCH_ITEMS: ${MAX_AGENT_BATCH_ITEMS:-4}
+      MAX_AGENT_IMAGE_CALLS_PER_TURN: ${MAX_AGENT_IMAGE_CALLS_PER_TURN:-6}
+      MAX_AGENT_BATCH_CONCURRENCY: ${MAX_AGENT_BATCH_CONCURRENCY:-2}
+      MAX_AGENT_IMAGE_PROMPT_LENGTH: ${MAX_AGENT_IMAGE_PROMPT_LENGTH:-8000}
+      MAX_CONCURRENT_MODEL_REQUESTS: ${MAX_CONCURRENT_MODEL_REQUESTS:-2}
+      MAX_MODEL_REQUESTS_PER_MINUTE: ${MAX_MODEL_REQUESTS_PER_MINUTE:-20}
+      MAX_LOGIN_ATTEMPTS_PER_ACCOUNT: ${MAX_LOGIN_ATTEMPTS_PER_ACCOUNT:-5}
+      MAX_LOGIN_ATTEMPTS_PER_IP: ${MAX_LOGIN_ATTEMPTS_PER_IP:-20}
+      LOGIN_ATTEMPT_WINDOW_SECONDS: ${LOGIN_ATTEMPT_WINDOW_SECONDS:-900}
+      MAX_SESSIONS_TOTAL: ${MAX_SESSIONS_TOTAL:-500}
+      MAX_SESSIONS_PER_USER: ${MAX_SESSIONS_PER_USER:-3}
+      MAX_2FA_CHALLENGES_TOTAL: ${MAX_2FA_CHALLENGES_TOTAL:-100}
+      MAX_2FA_CHALLENGES_PER_IP: ${MAX_2FA_CHALLENGES_PER_IP:-3}
+      MAX_2FA_ATTEMPTS_PER_CHALLENGE: ${MAX_2FA_ATTEMPTS_PER_CHALLENGE:-5}
+      DEFAULT_IMAGE_MODEL: ${DEFAULT_IMAGE_MODEL:-gpt-image-2}
+      DEFAULT_AGENT_MODEL: ${DEFAULT_AGENT_MODEL:-gpt-5.6-sol}
+      IMAGE_MODEL_PREFIXES: ${IMAGE_MODEL_PREFIXES:-gpt-image-}
+      AGENT_MODEL_PREFIXES: ${AGENT_MODEL_PREFIXES:-gpt-5}
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:3000/bff/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped

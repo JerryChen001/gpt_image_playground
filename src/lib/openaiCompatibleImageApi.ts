@@ -21,6 +21,7 @@ import {
   pickActualParams,
 } from './imageApiShared'
 import { isEventStreamResponse, readJsonServerSentEvents } from './serverSentEvents'
+import { buildManagedBffUrl, handleManagedBffResponse, isManagedBffMode, registerManagedBffRequest } from './managedBff'
 
 const PROMPT_REWRITE_GUARD_PREFIX = 'Use the following text as the complete prompt. Do not rewrite it:'
 
@@ -85,6 +86,7 @@ function normalizeImageApiPayload(value: unknown): ImageApiResponse {
 }
 
 function createRequestHeaders(profile: ApiProfile): Record<string, string> {
+  if (isManagedBffMode()) return {}
   return {
     Authorization: `Bearer ${profile.apiKey}`,
   }
@@ -489,6 +491,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
   const paths = createOpenAICompatiblePaths()
 
   const controller = new AbortController()
+  const unregisterManagedRequest = registerManagedBffRequest(controller)
   const timeoutId = setTimeout(() => controller.abort(), profile.timeout * 1000)
 
   try {
@@ -512,7 +515,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       if (params.n > 1) {
         formData.append('n', String(params.n))
       }
-      if (profile.responseFormatB64Json) {
+      if (profile.responseFormatB64Json || isManagedBffMode()) {
         formData.append('response_format', 'b64_json')
       }
       if (profile.streamImages) {
@@ -548,7 +551,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         formData.append('mask', maskBlob, 'mask.png')
       }
 
-      response = await fetch(buildApiUrl(profile.baseUrl, paths.editPath, proxyConfig, useApiProxy), {
+      response = await fetch(isManagedBffMode() ? buildManagedBffUrl(paths.editPath) : buildApiUrl(profile.baseUrl, paths.editPath, proxyConfig, useApiProxy), {
         method: 'POST',
         headers: requestHeaders,
         cache: 'no-store',
@@ -574,7 +577,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       if (params.n > 1) {
         body.n = params.n
       }
-      if (profile.responseFormatB64Json) {
+      if (profile.responseFormatB64Json || isManagedBffMode()) {
         body.response_format = 'b64_json'
       }
       if (profile.streamImages) {
@@ -582,7 +585,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         body.partial_images = getStreamPartialImages(profile)
       }
 
-      response = await fetch(buildApiUrl(profile.baseUrl, paths.generationPath, proxyConfig, useApiProxy), {
+      response = await fetch(isManagedBffMode() ? buildManagedBffUrl(paths.generationPath) : buildApiUrl(profile.baseUrl, paths.generationPath, proxyConfig, useApiProxy), {
         method: 'POST',
         headers: {
           ...requestHeaders,
@@ -594,6 +597,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       })
     }
 
+    await handleManagedBffResponse(response)
     if (!response.ok) {
       const errorMessage = await getApiErrorMessage(response)
       throw new Error(maybeAppendStreamingHint(errorMessage, response.status, profile.streamImages))
@@ -605,6 +609,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
 
     return parseImagesApiResponse(await response.json() as ImageApiResponse, mime, controller.signal)
   } finally {
+    unregisterManagedRequest()
     clearTimeout(timeoutId)
   }
 }
@@ -968,6 +973,7 @@ async function callResponsesImageApiSingle(opts: CallApiOptions, profile: ApiPro
   const useApiProxy = shouldUseApiProxy(profile.apiProxy, proxyConfig)
   const requestHeaders = createRequestHeaders(profile)
   const controller = new AbortController()
+  const unregisterManagedRequest = registerManagedBffRequest(controller)
   const timeoutId = setTimeout(() => controller.abort(), profile.timeout * 1000)
 
   try {
@@ -990,7 +996,7 @@ async function callResponsesImageApiSingle(opts: CallApiOptions, profile: ApiPro
       body.stream = true
     }
 
-    const response = await fetch(buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
+    const response = await fetch(isManagedBffMode() ? buildManagedBffUrl('responses') : buildApiUrl(profile.baseUrl, 'responses', proxyConfig, useApiProxy), {
       method: 'POST',
       headers: {
         ...requestHeaders,
@@ -1001,6 +1007,7 @@ async function callResponsesImageApiSingle(opts: CallApiOptions, profile: ApiPro
       signal: controller.signal,
     })
 
+    await handleManagedBffResponse(response)
     if (!response.ok) {
       const errorMessage = await getApiErrorMessage(response)
       throw new Error(maybeAppendStreamingHint(errorMessage, response.status, profile.streamImages))
@@ -1024,6 +1031,7 @@ async function callResponsesImageApiSingle(opts: CallApiOptions, profile: ApiPro
       revisedPrompts: imageResults.map((result) => result.revisedPrompt),
     }
   } finally {
+    unregisterManagedRequest()
     clearTimeout(timeoutId)
   }
 }
